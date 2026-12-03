@@ -1,0 +1,247 @@
+package messenger;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.*;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Simple Swing interface for the Instant Messenger framework.
+ * The GUI uses the same line-based TCP protocol as MessengerClient.
+ * Run MessengerServer first, then launch this class for each user.
+ */
+public class MessengerGUI {
+    private final String host;
+    private Socket socket;
+    private BufferedReader serverInput;
+    private BufferedWriter serverOutput;
+    private String username;
+
+    private JFrame chatFrame;
+    private JTextArea conversationArea;
+    private JTextField messageField;
+    private DefaultListModel<String> usersModel;
+    private JList<String> usersList;
+
+    public MessengerGUI(String host) {
+        this.host = host;
+    }
+
+    public static void main(String[] args) {
+        String host = args.length > 0 ? args[0] : "localhost";
+        SwingUtilities.invokeLater(() -> new MessengerGUI(host).showLogin());
+    }
+
+    /** Show a small login dialog and connect after credentials are entered. */
+    private void showLogin() {
+        JTextField userField = new JTextField(16);
+        JPasswordField passwordField = new JPasswordField(16);
+        JPanel panel = new JPanel(new GridLayout(0, 2, 8, 8));
+        panel.add(new JLabel("Username:"));
+        panel.add(userField);
+        panel.add(new JLabel("Password:"));
+        panel.add(passwordField);
+
+        int result = JOptionPane.showConfirmDialog(null, panel, "Instant Messenger Login",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (result != JOptionPane.OK_OPTION) return;
+
+        String suppliedUser = userField.getText().trim();
+        String suppliedPassword = new String(passwordField.getPassword());
+        if (suppliedUser.isEmpty() || suppliedPassword.isEmpty()) {
+            JOptionPane.showMessageDialog(null, "Enter both username and password.",
+                    "Missing information", JOptionPane.WARNING_MESSAGE);
+            showLogin();
+            return;
+        }
+
+        try {
+            connectAndLogin(suppliedUser, suppliedPassword);
+            showChatWindow();
+            startServerListener();
+            sendCommand("USERS");
+        } catch (IOException ex) {
+            closeConnection();
+            JOptionPane.showMessageDialog(null, "Could not log in: " + ex.getMessage(),
+                    "Connection error", JOptionPane.ERROR_MESSAGE);
+            showLogin();
+        }
+    }
+
+    /** Establish TCP connection and complete the server's login exchange. */
+    private void connectAndLogin(String user, String password) throws IOException {
+        socket = new Socket(host, MessengerServer.PORT);
+        serverInput = new BufferedReader(new InputStreamReader(
+                socket.getInputStream(), StandardCharsets.UTF_8));
+        serverOutput = new BufferedWriter(new OutputStreamWriter(
+                socket.getOutputStream(), StandardCharsets.UTF_8));
+
+        String greeting = serverInput.readLine();
+        if (!"AUTH_REQUIRED".equals(greeting)) {
+            throw new IOException("Unexpected server response: " + greeting);
+        }
+        sendCommand("LOGIN|" + user + "|" + password);
+        String response = serverInput.readLine();
+        if (response == null || !response.startsWith("LOGIN_OK")) {
+            throw new IOException(response == null ? "Server closed the connection" : response);
+        }
+        username = user;
+    }
+
+    /** Build the main chat window using standard Swing layout managers. */
+    private void showChatWindow() {
+        chatFrame = new JFrame("Instant Messenger — " + username);
+        chatFrame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        chatFrame.setSize(720, 460);
+        chatFrame.setLocationRelativeTo(null);
+
+        conversationArea = new JTextArea();
+        conversationArea.setEditable(false);
+        conversationArea.setLineWrap(true);
+        conversationArea.setWrapStyleWord(true);
+        conversationArea.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+        JScrollPane conversationScroll = new JScrollPane(conversationArea);
+
+        usersModel = new DefaultListModel<>();
+        usersList = new JList<>(usersModel);
+        usersList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        JScrollPane usersScroll = new JScrollPane(usersList);
+        usersScroll.setPreferredSize(new Dimension(150, 0));
+
+        messageField = new JTextField();
+        JButton sendButton = new JButton("Send");
+        JPanel composePanel = new JPanel(new BorderLayout(8, 0));
+        composePanel.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
+        composePanel.add(messageField, BorderLayout.CENTER);
+        composePanel.add(sendButton, BorderLayout.EAST);
+
+        JPanel chatPanel = new JPanel(new BorderLayout());
+        chatPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        chatPanel.add(conversationScroll, BorderLayout.CENTER);
+        chatPanel.add(composePanel, BorderLayout.SOUTH);
+
+        JPanel usersPanel = new JPanel(new BorderLayout(0, 6));
+        usersPanel.setBorder(BorderFactory.createEmptyBorder(10, 0, 10, 10));
+        usersPanel.add(new JLabel("Online users"), BorderLayout.NORTH);
+        usersPanel.add(usersScroll, BorderLayout.CENTER);
+
+        chatFrame.add(chatPanel, BorderLayout.CENTER);
+        chatFrame.add(usersPanel, BorderLayout.EAST);
+
+        // Selecting a user fills in the recipient field for convenient messaging.
+        usersList.addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) {
+                String selected = usersList.getSelectedValue();
+                if (selected != null && !selected.equals(username)) {
+                    messageField.setText("/msg " + selected + " ");
+                    messageField.requestFocusInWindow();
+                    messageField.setCaretPosition(messageField.getText().length());
+                }
+            }
+        });
+
+        sendButton.addActionListener(event -> sendFromInput());
+        messageField.addActionListener(event -> sendFromInput());
+        chatFrame.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) { disconnectAndClose(); }
+        });
+
+        chatFrame.setVisible(true);
+        messageField.requestFocusInWindow();
+        appendConversation("Connected as " + username + ". Select a user or type /msg username message.");
+    }
+
+    /** Translate simple UI commands into the server's existing protocol. */
+    private void sendFromInput() {
+        String text = messageField.getText().trim();
+        if (text.isEmpty()) return;
+
+        try {
+            if (text.startsWith("/msg ")) {
+                String[] pieces = text.split("\\s+", 3);
+                if (pieces.length < 3 || pieces[2].isBlank()) {
+                    appendConversation("Usage: /msg username message");
+                } else {
+                    sendCommand("MESSAGE|" + pieces[1] + "|" + pieces[2]);
+                    appendConversation("You → " + pieces[1] + ": " + pieces[2]);
+                }
+            } else if (text.equals("/users")) {
+                sendCommand("USERS");
+            } else if (text.startsWith("/status ")) {
+                sendCommand("STATUS|" + text.substring(8));
+            } else {
+                appendConversation("Use /msg username message, /users, or /status text.");
+            }
+        } catch (IOException ex) {
+            appendConversation("Could not send: " + ex.getMessage());
+        }
+        messageField.setText("");
+    }
+
+    /** Read server events on a background thread; update Swing only on its UI thread. */
+    private void startServerListener() {
+        Thread listener = new Thread(() -> {
+            try {
+                String line;
+                while ((line = serverInput.readLine()) != null) {
+                    final String event = line;
+                    SwingUtilities.invokeLater(() -> handleServerEvent(event));
+                }
+            } catch (IOException ex) {
+                SwingUtilities.invokeLater(() -> appendConversation("Disconnected from server."));
+            }
+        }, "swing-server-listener");
+        listener.setDaemon(true);
+        listener.start();
+    }
+
+    /** Display messages/status and refresh the online-users list. */
+    private void handleServerEvent(String line) {
+        String[] parts = Protocol.split(line);
+        switch (parts[0]) {
+            case "MESSAGE" -> {
+                if (parts.length >= 3) appendConversation(parts[1] + ": " + parts[2]);
+            }
+            case "USERS" -> {
+                usersModel.clear();
+                for (int i = 1; i < parts.length; i++) usersModel.addElement(parts[i]);
+            }
+            case "STATUS" -> {
+                if (parts.length >= 3) appendConversation(parts[1] + " is " + parts[2]);
+                sendCommandQuietly("USERS"); // refresh list after online/offline changes
+            }
+            case "INFO", "ERROR", "LOGIN_FAILED" -> appendConversation(parts.length > 1 ? parts[1] : line);
+            default -> appendConversation(line);
+        }
+    }
+
+    private void appendConversation(String text) {
+        if (conversationArea != null) {
+            conversationArea.append(text + System.lineSeparator());
+            conversationArea.setCaretPosition(conversationArea.getDocument().getLength());
+        }
+    }
+
+    private synchronized void sendCommand(String command) throws IOException {
+        serverOutput.write(command);
+        serverOutput.newLine();
+        serverOutput.flush();
+    }
+
+    private void sendCommandQuietly(String command) {
+        try { sendCommand(command); } catch (IOException ignored) { }
+    }
+
+    private void disconnectAndClose() {
+        sendCommandQuietly("QUIT");
+        closeConnection();
+        if (chatFrame != null) chatFrame.dispose();
+    }
+
+    private void closeConnection() {
+        try { if (socket != null) socket.close(); } catch (IOException ignored) { }
+    }
+}
