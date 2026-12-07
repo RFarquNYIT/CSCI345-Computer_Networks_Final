@@ -52,9 +52,10 @@ public class MessengerGUI {
         panel.add(new JLabel("Password:"));
         panel.add(passwordField);
 
-        int result = JOptionPane.showConfirmDialog(null, panel, "Instant Messenger Login",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (result != JOptionPane.OK_OPTION) return;
+        Object[] choices = {"Sign In", "Create Account", "Cancel"};
+        int result = JOptionPane.showOptionDialog(null, panel, "Instant Messenger Login",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
+        if (result == 2 || result == JOptionPane.CLOSED_OPTION) return;
 
         String suppliedUser = userField.getText().trim();
         String suppliedPassword = new String(passwordField.getPassword());
@@ -66,7 +67,8 @@ public class MessengerGUI {
         }
 
         try {
-            connectAndLogin(suppliedUser, suppliedPassword);
+            if (result == 1) connectAndRegister(suppliedUser, suppliedPassword);
+            else connectAndLogin(suppliedUser, suppliedPassword);
             showChatWindow();
             startServerListener();
             sendCommand("USERS");
@@ -78,18 +80,26 @@ public class MessengerGUI {
         }
     }
 
+    private void openConnection() throws IOException {
+        socket = new Socket(host, MessengerServer.PORT);
+        serverInput = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        serverOutput = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+        String greeting = serverInput.readLine();
+        if (!"AUTH_REQUIRED".equals(greeting)) throw new IOException("Unexpected server response: " + greeting);
+    }
+
+    private void connectAndRegister(String user, String password) throws IOException {
+        openConnection();
+        sendCommand("REGISTER|" + user + "|" + password);
+        String response = serverInput.readLine();
+        if (response == null || !response.startsWith("LOGIN_OK"))
+            throw new IOException(response == null ? "Server closed connection" : response);
+        username = user;
+    }
+
     /** Establish TCP connection and complete the server's login exchange. */
     private void connectAndLogin(String user, String password) throws IOException {
-        socket = new Socket(host, MessengerServer.PORT);
-        serverInput = new BufferedReader(new InputStreamReader(
-                socket.getInputStream(), StandardCharsets.UTF_8));
-        serverOutput = new BufferedWriter(new OutputStreamWriter(
-                socket.getOutputStream(), StandardCharsets.UTF_8));
-
-        String greeting = serverInput.readLine();
-        if (!"AUTH_REQUIRED".equals(greeting)) {
-            throw new IOException("Unexpected server response: " + greeting);
-        }
+        openConnection();
         sendCommand("LOGIN|" + user + "|" + password);
         String response = serverInput.readLine();
         if (response == null || !response.startsWith("LOGIN_OK")) {
@@ -121,11 +131,12 @@ public class MessengerGUI {
         messageField = new JTextField();
         JButton sendButton = new JButton("Send");
         JButton fileButton = new JButton("Send File");
+        JButton groupButton = new JButton("Create Group");
         JPanel composePanel = new JPanel(new BorderLayout(8, 0));
         composePanel.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
         composePanel.add(messageField, BorderLayout.CENTER);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-        actions.add(fileButton); actions.add(sendButton);
+        actions.add(groupButton); actions.add(fileButton); actions.add(sendButton);
         composePanel.add(actions, BorderLayout.EAST);
 
         JPanel chatPanel = new JPanel(new BorderLayout());
@@ -145,8 +156,13 @@ public class MessengerGUI {
         usersList.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting()) {
                 String selected = usersList.getSelectedValue();
-                if (selected != null && !selected.equals(username)) {
-                    messageField.setText("/msg " + selected + " ");
+                if (selected != null && selected.startsWith("#")) {
+                    messageField.setText("/gmsg " + selected.substring(1) + " ");
+                    messageField.requestFocusInWindow();
+                    messageField.setCaretPosition(messageField.getText().length());
+                } else if (selected != null && !selected.equals(username)) {
+                    String recipient = selected.split(" \\[")[0];
+                    messageField.setText("/msg " + recipient + " ");
                     messageField.requestFocusInWindow();
                     messageField.setCaretPosition(messageField.getText().length());
                 }
@@ -155,6 +171,7 @@ public class MessengerGUI {
 
         sendButton.addActionListener(event -> sendFromInput());
         fileButton.addActionListener(event -> chooseAndSendFile());
+        groupButton.addActionListener(event -> createGroupDialog());
         messageField.addActionListener(event -> sendFromInput());
         chatFrame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) { disconnectAndClose(); }
@@ -179,12 +196,16 @@ public class MessengerGUI {
                     sendCommand("MESSAGE|" + pieces[1] + "|" + pieces[2]);
                     appendConversation("You → " + pieces[1] + ": " + pieces[2]);
                 }
+            } else if (text.startsWith("/gmsg ")) {
+                String[] pieces = text.split("\\s+", 3);
+                if (pieces.length < 3) appendConversation("Usage: /gmsg group-name message");
+                else sendCommand("GROUP_MESSAGE|" + pieces[1] + "|" + pieces[2]);
             } else if (text.equals("/users")) {
                 sendCommand("USERS");
             } else if (text.startsWith("/status ")) {
                 sendCommand("STATUS|" + text.substring(8));
             } else {
-                appendConversation("Use /msg username message, /users, or /status text.");
+                appendConversation("Use /msg username message, /gmsg group-name message, /users, or /status text.");
             }
         } catch (IOException ex) {
             appendConversation("Could not send: " + ex.getMessage());
@@ -218,7 +239,20 @@ public class MessengerGUI {
             }
             case "USERS" -> {
                 usersModel.clear();
-                for (int i = 1; i < parts.length; i++) usersModel.addElement(parts[i]);
+                for (int i = 1; i < parts.length; i++) {
+                    String[] pair = parts[i].split("~", 2);
+                    usersModel.addElement(pair[0] + " [" + (pair.length > 1 ? pair[1] : "Available") + "]");
+                }
+            }
+            case "GROUPS" -> {
+                for (int i = 1; i < parts.length; i++) {
+                    String label = "#" + parts[i];
+                    if (!usersModel.contains(label)) usersModel.addElement(label);
+                }
+            }
+            case "GROUP_CREATED" -> appendConversation("Group created: " + parts[1]);
+            case "GROUP_MESSAGE" -> {
+                if (parts.length >= 4) appendConversation("[" + parts[1] + "] " + parts[2] + ": " + parts[3]);
             }
             case "STATUS" -> {
                 if (parts.length >= 3) appendConversation(parts[1] + " is " + parts[2]);
@@ -231,6 +265,19 @@ public class MessengerGUI {
             case "FILE_SENT" -> appendConversation("File sent: " + (parts.length > 2 ? parts[2] : ""));
             case "INFO", "ERROR", "LOGIN_FAILED" -> appendConversation(parts.length > 1 ? parts[1] : line);
             default -> appendConversation(line);
+        }
+    }
+
+    private void createGroupDialog() {
+        JTextField name = new JTextField();
+        JTextField members = new JTextField();
+        JPanel panel = new JPanel(new GridLayout(0, 1, 5, 5));
+        panel.add(new JLabel("Group name:")); panel.add(name);
+        panel.add(new JLabel("Other usernames, comma-separated:")); panel.add(members);
+        if (JOptionPane.showConfirmDialog(chatFrame, panel, "Create Group",
+                JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+            try { sendCommand("GROUP_CREATE|" + name.getText().trim() + "|" + members.getText().trim()); }
+            catch (IOException ex) { appendConversation("Could not create group: " + ex.getMessage()); }
         }
     }
 
