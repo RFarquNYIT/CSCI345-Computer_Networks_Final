@@ -7,6 +7,11 @@ import java.awt.event.WindowEvent;
 import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Simple Swing interface for the Instant Messenger framework.
@@ -25,6 +30,8 @@ public class MessengerGUI {
     private JTextField messageField;
     private DefaultListModel<String> usersModel;
     private JList<String> usersList;
+    private final Map<String, ByteArrayOutputStream> incomingFiles = new HashMap<>();
+    private final Map<String, String> incomingNames = new HashMap<>();
 
     public MessengerGUI(String host) {
         this.host = host;
@@ -113,10 +120,13 @@ public class MessengerGUI {
 
         messageField = new JTextField();
         JButton sendButton = new JButton("Send");
+        JButton fileButton = new JButton("Send File");
         JPanel composePanel = new JPanel(new BorderLayout(8, 0));
         composePanel.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
         composePanel.add(messageField, BorderLayout.CENTER);
-        composePanel.add(sendButton, BorderLayout.EAST);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        actions.add(fileButton); actions.add(sendButton);
+        composePanel.add(actions, BorderLayout.EAST);
 
         JPanel chatPanel = new JPanel(new BorderLayout());
         chatPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
@@ -144,6 +154,7 @@ public class MessengerGUI {
         });
 
         sendButton.addActionListener(event -> sendFromInput());
+        fileButton.addActionListener(event -> chooseAndSendFile());
         messageField.addActionListener(event -> sendFromInput());
         chatFrame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) { disconnectAndClose(); }
@@ -213,9 +224,79 @@ public class MessengerGUI {
                 if (parts.length >= 3) appendConversation(parts[1] + " is " + parts[2]);
                 sendCommandQuietly("USERS"); // refresh list after online/offline changes
             }
+            case "FILE_BEGIN" -> beginIncomingFile(parts);
+            case "FILE_CHUNK" -> receiveFileChunk(parts);
+            case "FILE_END" -> finishIncomingFile(parts);
+            case "FILE_ABORT" -> abortIncomingFile(parts);
+            case "FILE_SENT" -> appendConversation("File sent: " + (parts.length > 2 ? parts[2] : ""));
             case "INFO", "ERROR", "LOGIN_FAILED" -> appendConversation(parts.length > 1 ? parts[1] : line);
             default -> appendConversation(line);
         }
+    }
+
+    private void chooseAndSendFile() {
+        String recipient = usersList.getSelectedValue();
+        if (recipient == null || recipient.equals(username)) {
+            JOptionPane.showMessageDialog(chatFrame, "Select another online user first."); return;
+        }
+        JFileChooser chooser = new JFileChooser();
+        if (chooser.showOpenDialog(chatFrame) != JFileChooser.APPROVE_OPTION) return;
+        File file = chooser.getSelectedFile();
+        if (file.length() > 50_000_000L) {
+            JOptionPane.showMessageDialog(chatFrame, "Maximum file size is 50 MB."); return;
+        }
+        String id = UUID.randomUUID().toString();
+        try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
+            sendCommand("FILE_BEGIN|" + recipient + "|" + id + "|" + file.getName().replace("|", "_") + "|" + file.length());
+            byte[] buffer = new byte[24_000]; int count;
+            while ((count = in.read(buffer)) != -1) {
+                String encoded = Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(buffer, count));
+                sendCommand("FILE_CHUNK|" + id + "|" + encoded);
+            }
+            sendCommand("FILE_END|" + id);
+            appendConversation("Sending " + file.getName() + " to " + recipient + "...");
+        } catch (IOException ex) { appendConversation("File transfer failed: " + ex.getMessage()); }
+    }
+
+    private void beginIncomingFile(String[] p) {
+        if (p.length != 5) { appendConversation("Invalid incoming file header."); return; }
+        try {
+            long size = Long.parseLong(p[4]);
+            if (size < 0 || size > 50_000_000L) throw new IOException("File exceeds size limit");
+            incomingFiles.put(p[2], new ByteArrayOutputStream((int) size));
+            incomingNames.put(p[2], p[1] + "_" + Paths.get(p[3]).getFileName());
+            appendConversation("Receiving " + p[3] + " from " + p[1] + "...");
+        } catch (Exception ex) { appendConversation("Could not receive file: " + ex.getMessage()); }
+    }
+
+    private void receiveFileChunk(String[] p) {
+        if (p.length != 3) return;
+        ByteArrayOutputStream out = incomingFiles.get(p[1]); if (out == null) return;
+        try {
+            byte[] bytes = Base64.getDecoder().decode(p[2]);
+            if (out.size() + bytes.length > 50_000_000L) throw new IOException("File too large");
+            out.write(bytes);
+        } catch (IOException | IllegalArgumentException ex) {
+            abortIncomingFile(new String[]{"FILE_ABORT", p[1], ex.getMessage()});
+        }
+    }
+
+    private void finishIncomingFile(String[] p) {
+        if (p.length != 2) return;
+        ByteArrayOutputStream data = incomingFiles.remove(p[1]);
+        String name = incomingNames.remove(p[1]); if (data == null || name == null) return;
+        try {
+            Path directory = Paths.get("received-files"); Files.createDirectories(directory);
+            Path destination = directory.resolve(name).normalize();
+            if (!destination.startsWith(directory.normalize())) throw new IOException("Invalid file name");
+            Files.write(destination, data.toByteArray());
+            appendConversation("File received and saved to " + destination.toAbsolutePath());
+        } catch (IOException ex) { appendConversation("Could not save received file: " + ex.getMessage()); }
+    }
+
+    private void abortIncomingFile(String[] p) {
+        if (p.length > 1) { incomingFiles.remove(p[1]); incomingNames.remove(p[1]); }
+        appendConversation("File transfer aborted" + (p.length > 2 ? ": " + p[2] : "."));
     }
 
     private void appendConversation(String text) {
