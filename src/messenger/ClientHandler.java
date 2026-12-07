@@ -71,7 +71,6 @@ public class ClientHandler implements Runnable {
             username = p[1];
             MessengerServer.ONLINE.put(username, this);
             MessengerServer.STATUSES.put(username, "Available");
-            broadcastStatus(username, "Available");
             return true;
         }
         if (p.length != 3 || !Protocol.LOGIN.equals(p[0])) {
