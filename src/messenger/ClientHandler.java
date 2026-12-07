@@ -41,7 +41,9 @@ public class ClientHandler implements Runnable {
                 switch (p[0]) {
                     case Protocol.MESSAGE -> handleMessage(p);
                     case Protocol.STATUS -> handleStatus(p);
-                    case Protocol.USERS -> sendOnlineUsers();
+                    case Protocol.USERS -> { sendOnlineUsers(); sendMyGroups(); }
+                    case "GROUP_CREATE" -> createGroup(p);
+                    case "GROUP_MESSAGE" -> handleGroupMessage(p);
                     case "FILE_BEGIN" -> beginFile(p);
                     case "FILE_CHUNK" -> forwardChunk(p);
                     case "FILE_END" -> endFile(p);
@@ -60,11 +62,30 @@ public class ClientHandler implements Runnable {
         if(line==null) return false;
         String[] p=Protocol.split(line);
         if(p.length!=3 || !Protocol.LOGIN.equals(p[0])) { send("LOGIN_FAILED|Expected LOGIN|username|password"); return false; }
+        if ("REGISTER".equals(p[0])) {
+            if (p.length != 3 || !p[1].matches("[A-Za-z0-9_]{3,20}") || p[2].length() < 4) {
+                send("LOGIN_FAILED|Username must be 3-20 letters, numbers or underscores; password needs 4 characters"); return false;
+            }
+            if (MessengerServer.ACCOUNTS.putIfAbsent(p[1], p[2]) != null) {
+                send("LOGIN_FAILED|Username already exists"); return false;
+            }
+            username = p[1];
+            MessengerServer.ONLINE.put(username, this);
+            MessengerServer.STATUSES.put(username, "Available");
+            send("LOGIN_OK|Account created");
+            broadcastStatus(username, "Available");
+            return true;
+        }
+        if (p.length != 3 || !Protocol.LOGIN.equals(p[0])) {
+            send("LOGIN_FAILED|Expected LOGIN|username|password"); return false;
+        }
         String expected=MessengerServer.ACCOUNTS.get(p[1]);
         if(expected==null || !expected.equals(p[2]) || MessengerServer.ONLINE.containsKey(p[1])) {
             send("LOGIN_FAILED|Invalid credentials or user already online"); return false;
         }
-        username=p[1]; MessengerServer.ONLINE.put(username,this); return true;
+        username=p[1]; MessengerServer.ONLINE.put(username,this);
+        MessengerServer.STATUSES.put(username, "Available");
+        return true;
     }
 
     private void handleMessage(String[] p) throws IOException {
@@ -74,12 +95,52 @@ public class ClientHandler implements Runnable {
         to.send("MESSAGE|"+username+"|"+p[2]); send("INFO|Message sent");
     }
     private void handleStatus(String[] p) throws IOException {
-        if(p.length<2)return; broadcastStatus(username,p[1]); send("INFO|Status updated");
+        if (p.length < 2) return;
+        String status = p[1].trim();
+        if (!status.matches("[A-Za-z ]{2,20}")) { send("ERROR|Invalid status"); return; }
+        MessengerServer.STATUSES.put(username, status);
+        broadcastStatus(username, status);
+        send("INFO|Status updated");
     }
     private void sendOnlineUsers() throws IOException {
-        StringBuilder s=new StringBuilder("USERS");
-        for(String name:MessengerServer.ONLINE.keySet())s.append('|').append(name);
+        StringBuilder s = new StringBuilder("USERS");
+        for (String name : MessengerServer.ONLINE.keySet())
+            s.append('|').append(name).append('~').append(MessengerServer.STATUSES.getOrDefault(name, "Available"));
         send(s.toString());
+    }
+    private void createGroup(String[] p) throws IOException {
+        if (p.length != 3) { send("ERROR|Usage: GROUP_CREATE|name|user1,user2"); return; }
+        String name = p[1].trim();
+        if (!name.matches("[A-Za-z0-9 _-]{2,30}")) { send("ERROR|Group name must be 2-30 characters"); return; }
+        java.util.Set<String> members = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        members.add(username);
+        if (!p[2].isBlank()) for (String item : p[2].split(",")) {
+            String member = item.trim();
+            if (member.isEmpty()) continue;
+            if (!MessengerServer.ACCOUNTS.containsKey(member)) { send("ERROR|Unknown account: " + member); return; }
+            members.add(member);
+        }
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        if (MessengerServer.GROUPS.putIfAbsent(key, members) != null) { send("ERROR|Group already exists"); return; }
+        for (String member : members) {
+            ClientHandler client = MessengerServer.ONLINE.get(member);
+            if (client != null) { client.send("GROUP_CREATED|" + name); client.sendMyGroups(); }
+        }
+    }
+    private void handleGroupMessage(String[] p) throws IOException {
+        if (p.length < 3) { send("ERROR|Usage: GROUP_MESSAGE|name|message"); return; }
+        java.util.Set<String> members = MessengerServer.GROUPS.get(p[1].toLowerCase(java.util.Locale.ROOT));
+        if (members == null || !members.contains(username)) { send("ERROR|Not a member of that group"); return; }
+        for (String member : members) {
+            ClientHandler client = MessengerServer.ONLINE.get(member);
+            if (client != null) client.send("GROUP_MESSAGE|" + p[1] + "|" + username + "|" + p[2]);
+        }
+    }
+    private void sendMyGroups() throws IOException {
+        StringBuilder result = new StringBuilder("GROUPS");
+        for (Map.Entry<String, java.util.Set<String>> entry : MessengerServer.GROUPS.entrySet())
+            if (entry.getValue().contains(username)) result.append('|').append(entry.getKey());
+        send(result.toString());
     }
 
     // Protocol: FILE_BEGIN|recipient|transferId|filename|size
@@ -132,7 +193,7 @@ public class ClientHandler implements Runnable {
     }
     private synchronized void send(String message)throws IOException{output.write(message);output.newLine();output.flush();}
     private void disconnect(){
-        if(username!=null){MessengerServer.ONLINE.remove(username,this);broadcastStatus(username,"OFFLINE");}
+        if(username!=null){MessengerServer.ONLINE.remove(username,this); MessengerServer.STATUSES.remove(username); broadcastStatus(username,"Offline");}
         try{socket.close();}catch(IOException ignored){}
     }
 }
