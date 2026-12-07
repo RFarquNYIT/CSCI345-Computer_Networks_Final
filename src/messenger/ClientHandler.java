@@ -61,7 +61,6 @@ public class ClientHandler implements Runnable {
         String line=input.readLine();
         if(line==null) return false;
         String[] p=Protocol.split(line);
-        if(p.length!=3 || !Protocol.LOGIN.equals(p[0])) { send("LOGIN_FAILED|Expected LOGIN|username|password"); return false; }
         if ("REGISTER".equals(p[0])) {
             if (p.length != 3 || !p[1].matches("[A-Za-z0-9_]{3,20}") || p[2].length() < 4) {
                 send("LOGIN_FAILED|Username must be 3-20 letters, numbers or underscores; password needs 4 characters"); return false;
@@ -72,7 +71,6 @@ public class ClientHandler implements Runnable {
             username = p[1];
             MessengerServer.ONLINE.put(username, this);
             MessengerServer.STATUSES.put(username, "Available");
-            send("LOGIN_OK|Account created");
             broadcastStatus(username, "Available");
             return true;
         }
@@ -111,7 +109,7 @@ public class ClientHandler implements Runnable {
     private void createGroup(String[] p) throws IOException {
         if (p.length != 3) { send("ERROR|Usage: GROUP_CREATE|name|user1,user2"); return; }
         String name = p[1].trim();
-        if (!name.matches("[A-Za-z0-9 _-]{2,30}")) { send("ERROR|Group name must be 2-30 characters"); return; }
+        if (!name.matches("[A-Za-z0-9_-]{2,30}")) { send("ERROR|Group name must be 2-30 characters"); return; }
         java.util.Set<String> members = java.util.concurrent.ConcurrentHashMap.newKeySet();
         members.add(username);
         if (!p[2].isBlank()) for (String item : p[2].split(",")) {
