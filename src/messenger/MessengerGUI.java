@@ -282,8 +282,9 @@ public class MessengerGUI {
     }
 
     private void chooseAndSendFile() {
-        String recipient = usersList.getSelectedValue();
-        if (recipient == null || recipient.equals(username)) {
+        String selected = usersList.getSelectedValue();
+        String recipient = selected == null ? null : selected.split(" \\[")[0];
+        if (recipient == null || recipient.startsWith("#") || recipient.equals(username)) {
             JOptionPane.showMessageDialog(chatFrame, "Select another online user first."); return;
         }
         JFileChooser chooser = new JFileChooser();
