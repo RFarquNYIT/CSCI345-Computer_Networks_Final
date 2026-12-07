@@ -34,7 +34,7 @@ public class ClientHandler implements Runnable {
             output = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "UTF-8"));
             if (!authenticate()) return;
             send("LOGIN_OK|Welcome, " + username);
-            broadcastStatus(username, "ONLINE");
+            broadcastStatus(username, "Available");
             String line;
             while ((line=input.readLine())!=null) {
                 String[] p=Protocol.split(line);
