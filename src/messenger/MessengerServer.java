@@ -17,8 +17,8 @@ public class MessengerServer {
     // Demo credentials only. Replace with a database and hashed passwords.
     // Demo and newly registered accounts are stored in memory.
     static final Map<String, String> ACCOUNTS = new ConcurrentHashMap<>(Map.of(
-            "alice", "alice123", "bob", "bob123", "charlie", "charlie123",
-            "dave", "dave123", "erin", "erin123", "frank", "frank123"
+            "Alpha", "alpha123", "beta", "beta123", "charlie", "charlie123",
+            "daniel", "daniel123", "Eren Yeager", "eren123", "frank", "frank123"
     ));
     static final Map<String, String> STATUSES = new ConcurrentHashMap<>();
     static final Map<String, Set<String>> GROUPS = new ConcurrentHashMap<>();

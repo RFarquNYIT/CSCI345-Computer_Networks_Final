@@ -29,11 +29,11 @@ java -cp out messenger.MessengerGUI 192.168.1.25
 Allow inbound TCP port 6789 through the server computer's firewall. The sample address above is only an example.
 
 ## Demo accounts
-- `alice` / `alice123`
-- `bob` / `bob123`
+- `alpha` / `alpha123`
+- `beta` / `beta123`
 - `charlie` / `charlie123`
-- `dave` / `dave123`
-- `erin` / `erin123`
+- `daniel` / `daniel123`
+- `Eren Yeager` / `Eren123`
 - `frank` / `frank123`
 
 ## Features
